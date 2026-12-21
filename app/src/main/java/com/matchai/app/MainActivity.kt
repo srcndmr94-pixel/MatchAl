@@ -143,8 +143,13 @@ private fun MatchAIApp(context: Context) {
                     Text("MATCH", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
                     Text("AI  /  FOOTBALL INTELLIGENCE", color = Accent, fontSize = 10.sp, letterSpacing = 2.sp)
                 }
-                IconButton(onClick = { showSettings = true }) {
-                    Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
+                Surface(
+                    modifier = Modifier.size(52.dp).clickable { showSettings = true },
+                    color = Panel, shape = RoundedCornerShape(14.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Settings, contentDescription = "Ayarları aç", tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
                 }
                 IconButton(onClick = { scope.launch { loadFixtures(apiKey, selectedTab == "CANLI") } }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Yenile", tint = Accent)
@@ -178,8 +183,34 @@ private fun MatchAIApp(context: Context) {
             }
             Spacer(Modifier.height(10.dp))
             if (error.isNotBlank()) {
-                Surface(color = Panel, shape = RoundedCornerShape(14.dp)) {
-                    Text(error, Modifier.padding(16.dp), color = Muted, fontSize = 13.sp)
+                Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("VERİ BAĞLANTISI", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(error, color = Muted, fontSize = 13.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Text("AYARLARI AÇ  →", color = Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp,
+                            modifier = Modifier.clickable { showSettings = true }.padding(vertical = 8.dp))
+                    }
+                }
+            }
+            if (matches.isEmpty()) {
+                Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("⚽", fontSize = 30.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Maç merkezi hazır", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Maçlar, takım formu, oyuncu istatistikleri ve tahminler burada görüntülenecek.",
+                            color = Muted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("TAKIM FORMU", "OYUNCU ANALİZİ", "MAÇ TAHMİNİ").forEach { item ->
+                        Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
+                            Text(item, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        }
+                    }
                 }
             }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -188,7 +219,15 @@ private fun MatchAIApp(context: Context) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            Text("ANALİZ MOTORU  •  VERİ KAYNAĞI: API-FOOTBALL", color = Color(0xFF52617A), fontSize = 9.sp, modifier = Modifier.padding(vertical = 12.dp))
+            Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("MAÇLAR", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { selectedTab = "CANLI" })
+                Text("YAKLAŞAN", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { selectedTab = "YAKLAŞAN" })
+                Text("AYARLAR", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable { showSettings = true })
+            }
         }
 
         if (showSettings) {
