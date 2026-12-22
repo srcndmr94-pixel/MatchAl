@@ -43,7 +43,9 @@ private val Muted = Color(0xFF91A0B8)
 data class MatchItem(
     val id: Long, val home: String, val away: String,
     val homeScore: String, val awayScore: String,
-    val elapsed: String, val league: String, val status: String
+    val elapsed: String, val league: String, val status: String,
+    val predictedScore: String = "", val predictionAdvice: String = "",
+    val predictionPercent: String = ""
 )
 
 private fun requestFixtures(client: OkHttpClient, endpoint: String, key: String): JSONArray {
@@ -69,6 +71,26 @@ private fun requestFixtures(client: OkHttpClient, endpoint: String, key: String)
         root.optJSONArray("response")
             ?: throw IllegalStateException("API yanıtında maç listesi bulunamadı.")
     }
+}
+
+private fun loadProviderPrediction(client: OkHttpClient, key: String, match: MatchItem): MatchItem {
+    val endpoint = "https://v3.football.api-sports.io/predictions?fixture=${match.id}"
+    return try {
+        val array = requestFixtures(client, endpoint, key)
+        val prediction = array.optJSONObject(0)?.optJSONObject("predictions") ?: return match
+        val goals = prediction.optJSONObject("goals") ?: JSONObject()
+        val hg = goals.optString("home").takeIf { it.isNotBlank() && it != "null" && it != "-" }
+        val ag = goals.optString("away").takeIf { it.isNotBlank() && it != "null" && it != "-" }
+        val percent = prediction.optJSONObject("percent") ?: JSONObject()
+        val hp = percent.optString("home").takeIf { it.isNotBlank() && it != "null" }
+        val dp = percent.optString("draw").takeIf { it.isNotBlank() && it != "null" }
+        val ap = percent.optString("away").takeIf { it.isNotBlank() && it != "null" }
+        match.copy(
+            predictedScore = if (hg != null && ag != null) "$hg - $ag" else "",
+            predictionAdvice = prediction.optString("advice").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            predictionPercent = if (hp != null && dp != null && ap != null) "1: $hp  |  X: $dp  |  2: $ap" else ""
+        )
+    } catch (_: Exception) { match }
 }
 
 private fun parseMatches(array: JSONArray, live: Boolean): List<MatchItem> = buildList {
@@ -122,7 +144,7 @@ private fun MatchAIApp(context: Context) {
     var lastUpdated by remember { mutableStateOf("") }
     var requestId by remember { mutableIntStateOf(0) }
 
-    suspend fun loadFixtures(key: String, live: Boolean) {
+    suspend fun loadFixtures(key: String, live: Boolean, withPredictions: Boolean) {
         if (key.isBlank()) {
             matches = emptyList()
             error = "API anahtarı kayıtlı değil. Ayarlar bölümünden anahtarını ekle."
@@ -156,7 +178,8 @@ private fun MatchAIApp(context: Context) {
                             warning = "Yarının maçları alınamadı: ${e.message}"
                         }
                     }
-                    list.distinctBy { it.id }
+                    val upcoming = list.distinctBy { it.id }
+                    if (withPredictions) upcoming.take(8).map { loadProviderPrediction(client, key, it) } + upcoming.drop(8) else upcoming
                 }
             }
             matches = result
@@ -179,7 +202,7 @@ private fun MatchAIApp(context: Context) {
 
     LaunchedEffect(apiKey, selectedTab, refreshToken) {
         if (apiKey.isNotBlank() && !showSettings) {
-            loadFixtures(apiKey, selectedTab == "CANLI")
+            loadFixtures(apiKey, selectedTab == "CANLI", selectedTab == "TAHMİNLER")
         }
     }
 
@@ -350,7 +373,14 @@ private fun MatchCard(match: MatchItem, predictionQueue: Boolean = false) {
             }
             if (predictionQueue) {
                 Spacer(Modifier.height(7.dp))
-                Text("TAHMİN ANALİZİ İÇİN SIRADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                if (match.predictedScore.isNotBlank()) {
+                    Text("TAHMİNİ SKOR", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text(match.predictedScore, color = Accent, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                    if (match.predictionPercent.isNotBlank()) Text(match.predictionPercent, color = Color.White, fontSize = 10.sp)
+                    if (match.predictionAdvice.isNotBlank()) Text(match.predictionAdvice, color = Muted, fontSize = 10.sp)
+                } else {
+                    Text("Bu maç için sağlayıcı tahmini bulunamadı.", color = Muted, fontSize = 10.sp)
+                }
             }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
