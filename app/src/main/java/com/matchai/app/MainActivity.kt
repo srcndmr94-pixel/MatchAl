@@ -84,7 +84,7 @@ private fun MatchAIApp(context: Context) {
                 val endpoint = if (live)
                     "https://v3.football.api-sports.io/fixtures?live=all"
                 else
-                    "https://v3.football.api-sports.io/fixtures?next=30"
+                    "https://v3.football.api-sports.io/fixtures?from=" + java.time.LocalDate.now().toString() + "&to=" + java.time.LocalDate.now().plusDays(7).toString() + "&timezone=Europe%2FIstanbul"
                 val request = Request.Builder().url(endpoint)
                     .header("x-apisports-key", key.trim())
                     .header("Accept", "application/json")
