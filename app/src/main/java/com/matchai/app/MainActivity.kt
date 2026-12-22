@@ -341,12 +341,16 @@ private fun MatchAIApp(context: Context) {
 }
 
 @Composable
-private fun MatchCard(match: MatchItem) {
+private fun MatchCard(match: MatchItem, predictionQueue: Boolean = false) {
     Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(match.league.uppercase(), color = Muted, fontSize = 9.sp, modifier = Modifier.weight(1f), maxLines = 1)
                 Text(match.elapsed, color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            if (predictionQueue) {
+                Spacer(Modifier.height(7.dp))
+                Text("TAHMİN ANALİZİ İÇİN SIRADA", color = Accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
