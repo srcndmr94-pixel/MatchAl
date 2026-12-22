@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -21,10 +22,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -38,14 +40,9 @@ private val Accent = Color(0xFF42D6A4)
 private val Muted = Color(0xFF91A0B8)
 
 data class MatchItem(
-    val id: Long,
-    val home: String,
-    val away: String,
-    val homeScore: String,
-    val awayScore: String,
-    val elapsed: String,
-    val league: String,
-    val status: String
+    val id: Long, val home: String, val away: String,
+    val homeScore: String, val awayScore: String,
+    val elapsed: String, val league: String, val status: String
 )
 
 class MainActivity : ComponentActivity() {
@@ -59,17 +56,20 @@ class MainActivity : ComponentActivity() {
 private fun MatchAIApp(context: Context) {
     val prefs = remember { context.getSharedPreferences("matchai", Context.MODE_PRIVATE) }
     var apiKey by remember { mutableStateOf(prefs.getString("api_key", "") ?: "") }
+    var keyInput by remember { mutableStateOf(apiKey) }
     var showSettings by remember { mutableStateOf(apiKey.isBlank()) }
     var matches by remember { mutableStateOf<List<MatchItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("Canlı verileri görmek için API anahtarını Ayarlar bölümüne ekle.") }
-    var selectedTab by remember { mutableStateOf("CANLI") }
+    var error by remember { mutableStateOf("Maçları yüklemek için API anahtarını kaydet.") }
+    var selectedTab by remember { mutableStateOf("YAKLAŞAN") }
+    var refreshToken by remember { mutableIntStateOf(0) }
+    var lastUpdated by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     suspend fun loadFixtures(key: String, live: Boolean) {
         if (key.isBlank()) {
-            error = "API anahtarı gerekli. Ayarlar bölümünden API-FOOTBALL anahtarını ekle."
             matches = emptyList()
+            error = "API anahtarı kayıtlı değil. Ayarlar bölümünden anahtarını ekle."
             return
         }
         loading = true
@@ -77,34 +77,54 @@ private fun MatchAIApp(context: Context) {
         try {
             val result = withContext(Dispatchers.IO) {
                 val client = OkHttpClient.Builder()
-                    .callTimeout(20, TimeUnit.SECONDS)
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(20, TimeUnit.SECONDS)
+                    .callTimeout(25, TimeUnit.SECONDS)
                     .build()
-                val endpoint = if (live) "https://v3.football.api-sports.io/fixtures?live=all"
-                               else "https://v3.football.api-sports.io/fixtures?next=30"
+                val endpoint = if (live)
+                    "https://v3.football.api-sports.io/fixtures?live=all"
+                else
+                    "https://v3.football.api-sports.io/fixtures?next=30"
                 val request = Request.Builder().url(endpoint)
-                    .addHeader("x-apisports-key", key.trim()).build()
+                    .header("x-apisports-key", key.trim())
+                    .header("Accept", "application/json")
+                    .build()
                 client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw IllegalStateException("Veri sağlayıcı HTTP ${response.code}")
-                    val root = JSONObject(response.body?.string().orEmpty())
-                    val errors = root.optJSONObject("errors")
-                    if (errors != null && errors.length() > 0) throw IllegalStateException(errors.toString())
-                    val array = root.optJSONArray("response") ?: return@use emptyList<MatchItem>()
+                    val body = response.body?.string().orEmpty()
+                    val root = try { JSONObject(body) } catch (_: Exception) {
+                        throw IllegalStateException("Sağlayıcı geçerli JSON döndürmedi (HTTP ${response.code}).")
+                    }
+                    val apiErrors = root.optJSONObject("errors")
+                    if (!response.isSuccessful) {
+                        val detail = apiErrors?.toString()?.takeIf { it != "{}" }
+                            ?: root.optString("message").takeIf { it.isNotBlank() }
+                            ?: body.take(240).ifBlank { "Açıklama gönderilmedi." }
+                        throw IllegalStateException("HTTP ${response.code}: $detail")
+                    }
+                    if (apiErrors != null && apiErrors.length() > 0) {
+                        throw IllegalStateException("API hatası: ${apiErrors}")
+                    }
+                    val responseArray = root.optJSONArray("response")
+                        ?: throw IllegalStateException("API yanıtında maç listesi bulunamadı.")
                     buildList {
-                        for (i in 0 until array.length()) {
-                            val item = array.getJSONObject(i)
-                            val fixture = item.getJSONObject("fixture")
-                            val teams = item.getJSONObject("teams")
+                        for (i in 0 until responseArray.length()) {
+                            val item = responseArray.optJSONObject(i) ?: continue
+                            val fixture = item.optJSONObject("fixture") ?: continue
+                            val teams = item.optJSONObject("teams") ?: continue
+                            val home = teams.optJSONObject("home")?.optString("name").orEmpty()
+                            val away = teams.optJSONObject("away")?.optString("name").orEmpty()
+                            if (home.isBlank() || away.isBlank()) continue
                             val goals = item.optJSONObject("goals") ?: JSONObject()
-                            val status = fixture.getJSONObject("status")
-                            val league = item.optJSONObject("league")?.optString("name").orEmpty()
+                            val status = fixture.optJSONObject("status") ?: JSONObject()
+                            val elapsedValue = status.optString("elapsed").takeUnless { it == "null" || it.isBlank() }
                             add(MatchItem(
-                                id = fixture.optLong("id"),
-                                home = teams.getJSONObject("home").optString("name"),
-                                away = teams.getJSONObject("away").optString("name"),
+                                id = fixture.optLong("id", i.toLong()),
+                                home = home,
+                                away = away,
                                 homeScore = goals.optString("home", "-").takeUnless { it == "null" } ?: "-",
                                 awayScore = goals.optString("away", "-").takeUnless { it == "null" } ?: "-",
-                                elapsed = status.optString("elapsed").takeUnless { it == "null" }?.let { "$it′" } ?: status.optString("short"),
-                                league = league,
+                                elapsed = elapsedValue?.let { "${it}′" } ?: status.optString("short", ""),
+                                league = item.optJSONObject("league")?.optString("name").orEmpty(),
                                 status = status.optString("short")
                             ))
                         }
@@ -112,175 +132,198 @@ private fun MatchAIApp(context: Context) {
                 }
             }
             matches = result
-            if (result.isEmpty()) error = if (live) "Şu anda sağlayıcıdan canlı maç verisi gelmedi." else "Yaklaşan maç bulunamadı."
+            lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            error = if (result.isEmpty()) {
+                if (live) "API bağlantısı başarılı; şu anda canlı maç bulunmuyor. Yaklaşan sekmesine geç."
+                else "API bağlantısı başarılı ancak sağlayıcı yaklaşan maç döndürmedi."
+            } else ""
         } catch (e: Exception) {
-            error = e.message ?: "Veriler alınamadı. API anahtarını ve internet bağlantısını kontrol et."
             matches = emptyList()
+            error = e.message ?: "Bağlantı kurulamadı. İnternetini ve API anahtarını kontrol et."
         } finally {
             loading = false
         }
     }
 
-    LaunchedEffect(apiKey, selectedTab) {
-        if (apiKey.isNotBlank()) {
-            while (true) {
-                loadFixtures(apiKey, selectedTab == "CANLI")
-                delay(if (selectedTab == "CANLI") 30_000 else 300_000)
-            }
+    LaunchedEffect(apiKey, selectedTab, refreshToken) {
+        if (apiKey.isNotBlank() && !showSettings) {
+            loadFixtures(apiKey, selectedTab == "CANLI")
         }
     }
 
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            background = Bg, surface = Panel, primary = Accent,
-            onBackground = Color.White, onSurface = Color.White
-        )
-    ) {
-        Column(Modifier.fillMaxSize().background(Bg).padding(horizontal = 18.dp)) {
-            Spacer(Modifier.height(22.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("MATCH", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
-                    Text("AI  /  FOOTBALL INTELLIGENCE", color = Accent, fontSize = 10.sp, letterSpacing = 2.sp)
-                }
-                Surface(
-                    modifier = Modifier.size(52.dp).clickable { showSettings = true },
-                    color = Panel, shape = RoundedCornerShape(14.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Settings, contentDescription = "Ayarları aç", tint = Color.White, modifier = Modifier.size(24.dp))
-                    }
-                }
-                IconButton(onClick = { scope.launch { loadFixtures(apiKey, selectedTab == "CANLI") } }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Yenile", tint = Accent)
-                }
-            }
-            Spacer(Modifier.height(22.dp))
-            Text("DÜNYA FUTBOLU", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
-            Text("Maç merkezi", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf("CANLI", "YAKLAŞAN").forEach { tab ->
-                    val active = selectedTab == tab
-                    Surface(
-                        color = if (active) Accent else Panel,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).clickable { selectedTab = tab }.height(46.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(tab, color = if (active) Bg else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).background(if (selectedTab == "CANLI") Accent else Muted, RoundedCornerShape(50)))
-                Spacer(Modifier.width(8.dp))
-                Text(if (selectedTab == "CANLI") "CANLI KARŞILAŞMALAR" else "SIRADAKİ KARŞILAŞMALAR", color = Muted, fontSize = 10.sp, letterSpacing = 1.5.sp)
-                Spacer(Modifier.weight(1f))
-                if (loading) CircularProgressIndicator(Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp)
-            }
-            Spacer(Modifier.height(10.dp))
-            if (error.isNotBlank()) {
-                Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("VERİ BAĞLANTISI", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text(error, color = Muted, fontSize = 13.sp)
-                        Spacer(Modifier.height(10.dp))
-                        Text("AYARLARI AÇ  →", color = Accent, fontWeight = FontWeight.Bold, fontSize = 11.sp,
-                            modifier = Modifier.clickable { showSettings = true }.padding(vertical = 8.dp))
-                    }
-                }
-            }
-            if (matches.isEmpty()) {
-                Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth().padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("⚽", fontSize = 30.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text("Maç merkezi hazır", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text("Maçlar, takım formu, oyuncu istatistikleri ve tahminler burada görüntülenecek.",
-                            color = Muted, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf("TAKIM FORMU", "OYUNCU ANALİZİ", "MAÇ TAHMİNİ").forEach { item ->
-                        Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
-                            Text(item, color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        }
-                    }
-                }
-            }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-                items(matches, key = { it.id }) { match ->
-                    MatchCard(match)
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 18.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("MAÇLAR", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { selectedTab = "CANLI" })
-                Text("YAKLAŞAN", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { selectedTab = "YAKLAŞAN" })
-                Text("AYARLAR", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { showSettings = true })
-            }
-        }
-
+    MaterialTheme(colorScheme = darkColorScheme(
+        background = Bg, surface = Panel, primary = Accent,
+        onBackground = Color.White, onSurface = Color.White
+    )) {
         if (showSettings) {
-            AlertDialog(
-                onDismissRequest = { showSettings = false },
-                containerColor = Panel,
-                title = { Text("Veri sağlayıcı ayarı", color = Color.White) },
-                text = {
-                    Column {
-                        Text("Gerçek maç, kadro, oyuncu ve sakatlık verileri için API-FOOTBALL anahtarı gerekir. Anahtar cihazında saklanır.", color = Muted, fontSize = 13.sp)
-                        Spacer(Modifier.height(12.dp))
-                        OutlinedTextField(
-                            value = apiKey,
-                            onValueChange = { apiKey = it },
-                            label = { Text("API anahtarı") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text("api-football.com", color = Accent, fontSize = 11.sp)
+            Column(
+                Modifier.fillMaxSize().background(Bg).statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showSettings = false }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Geri", tint = Color.White)
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        prefs.edit().putString("api_key", apiKey.trim()).apply()
-                        showSettings = false
-                        scope.launch { loadFixtures(apiKey, selectedTab == "CANLI") }
-                    }) { Text("KAYDET", color = Accent) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showSettings = false }) { Text("KAPAT", color = Muted) }
+                    Text("VERİ BAĞLANTISI", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 }
-            )
+                Spacer(Modifier.height(24.dp))
+                Text("API-FOOTBALL", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("Maç verilerini yüklemek için API anahtarını cihazına kaydet.", color = Muted, fontSize = 14.sp)
+                Spacer(Modifier.height(20.dp))
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API anahtarı") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Accent, focusedLabelColor = Accent,
+                        unfocusedBorderColor = Muted, focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White
+                    )
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = {
+                        val cleanKey = keyInput.trim()
+                        if (cleanKey.isBlank()) {
+                            error = "API anahtarı boş. Önce anahtarı gir."
+                        } else {
+                            prefs.edit().putString("api_key", cleanKey).apply()
+                            apiKey = cleanKey
+                            showSettings = false
+                            selectedTab = "YAKLAŞAN"
+                            refreshToken++
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("KAYDET VE BAĞLAN", color = Bg, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        prefs.edit().remove("api_key").apply()
+                        apiKey = ""
+                        keyInput = ""
+                        matches = emptyList()
+                        error = "API anahtarı cihazdan silindi."
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("KAYITLI ANAHTARI SİL", color = Muted) }
+                Spacer(Modifier.height(16.dp))
+                Text("Anahtar yalnızca bu cihazda saklanır. Sohbet veya günlük kayıtlarına yazılmaz.", color = Muted, fontSize = 11.sp)
+            }
+        } else {
+            Column(Modifier.fillMaxSize().background(Bg).statusBarsPadding().padding(horizontal = 18.dp)) {
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("MATCHAI", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                        Text("FOOTBALL INTELLIGENCE", color = Accent, fontSize = 10.sp, letterSpacing = 2.sp)
+                    }
+                    IconButton(onClick = { showSettings = true; keyInput = apiKey }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color.White)
+                    }
+                    IconButton(onClick = { refreshToken++ }, enabled = !loading) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Yenile", tint = Accent)
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                Text("DÜNYA FUTBOLU", color = Muted, fontSize = 11.sp, letterSpacing = 2.sp)
+                Text("Maç merkezi", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf("CANLI", "YAKLAŞAN").forEach { tab ->
+                        val active = selectedTab == tab
+                        Surface(
+                            color = if (active) Accent else Panel,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(46.dp).clickable { selectedTab = tab }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(tab, color = if (active) Bg else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (selectedTab == "CANLI") "CANLI KARŞILAŞMALAR" else "YAKLAŞAN KARŞILAŞMALAR",
+                        color = Muted, fontSize = 10.sp, letterSpacing = 1.3.sp, modifier = Modifier.weight(1f))
+                    if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = Accent, strokeWidth = 2.dp)
+                    else if (lastUpdated.isNotBlank()) Text("Güncelleme $lastUpdated", color = Muted, fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                if (error.isNotBlank()) {
+                    Surface(color = Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(15.dp)) {
+                            Text(if (matches.isEmpty()) "MAÇ VERİSİ / BAĞLANTI DURUMU" else "BİLGİ",
+                                color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text(error, color = Muted, fontSize = 13.sp)
+                            if (apiKey.isBlank()) {
+                                TextButton(onClick = { keyInput = ""; showSettings = true }) {
+                                    Text("API ANAHTARI EKLE", color = Accent)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                if (matches.isEmpty() && loading) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Accent)
+                    }
+                } else if (matches.isEmpty()) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        Text("Gerçek maç verisi geldiğinde karşılaşmalar burada listelenecek.",
+                            color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 18.dp)
+                    ) {
+                        items(matches, key = { it.id }) { MatchCard(it) }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("MAÇLAR", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { selectedTab = "CANLI" })
+                    Text("YAKLAŞAN", color = if (selectedTab == "YAKLAŞAN") Accent else Muted,
+                        fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { selectedTab = "YAKLAŞAN" })
+                    Text("AYARLAR", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { keyInput = apiKey; showSettings = true })
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun MatchCard(match: MatchItem) {
-    Surface(color = Panel, shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.fillMaxWidth().padding(15.dp)) {
+    Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(match.league.uppercase(), color = Muted, fontSize = 9.sp, modifier = Modifier.weight(1f), maxLines = 1)
                 Text(match.elapsed, color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(match.home, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("${match.homeScore}  -  ${match.awayScore}", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Black)
-                Text(match.away, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                Text(match.home, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f), maxLines = 2)
+                Text("${match.homeScore} - ${match.awayScore}", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                Text(match.away, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f), textAlign = TextAlign.End, maxLines = 2)
             }
-            Spacer(Modifier.height(8.dp))
-            Text("Maç analizi ve tahmin modülü sonraki geliştirme aşamasında", color = Muted, fontSize = 10.sp)
         }
     }
 }
