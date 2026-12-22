@@ -271,7 +271,7 @@ private fun MatchAIApp(context: Context) {
                 Text("Maç merkezi", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf("CANLI", "YAKLAŞAN").forEach { tab ->
+                    listOf("CANLI", "YAKLAŞAN", "TAHMİNLER").forEach { tab ->
                         val active = selectedTab == tab
                         Surface(
                             color = if (active) Accent else Panel,
@@ -286,7 +286,7 @@ private fun MatchAIApp(context: Context) {
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (selectedTab == "CANLI") "CANLI KARŞILAŞMALAR" else "YAKLAŞAN KARŞILAŞMALAR",
+                    Text(when (selectedTab) { "CANLI" -> "CANLI KARŞILAŞMALAR"; "TAHMİNLER" -> "TAHMİN İÇİN SEÇİLEN MAÇLAR"; else -> "YAKLAŞAN KARŞILAŞMALAR" },
                         color = Muted, fontSize = 10.sp, letterSpacing = 1.3.sp, modifier = Modifier.weight(1f))
                     if (loading) CircularProgressIndicator(Modifier.size(18.dp), color = Accent, strokeWidth = 2.dp)
                     else if (lastUpdated.isNotBlank()) Text("Güncelleme $lastUpdated", color = Muted, fontSize = 10.sp)
@@ -323,7 +323,7 @@ private fun MatchAIApp(context: Context) {
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 18.dp)
                     ) {
-                        items(matches, key = { it.id }) { MatchCard(it) }
+                        items(matches, key = { it.id }) { MatchCard(it, predictionQueue = selectedTab == "TAHMİNLER") }
                     }
                 }
                 Row(Modifier.fillMaxWidth().background(Panel).padding(horizontal = 18.dp, vertical = 14.dp),
