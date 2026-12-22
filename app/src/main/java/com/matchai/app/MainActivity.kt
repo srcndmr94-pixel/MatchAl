@@ -26,11 +26,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -44,6 +45,61 @@ data class MatchItem(
     val homeScore: String, val awayScore: String,
     val elapsed: String, val league: String, val status: String
 )
+
+private fun requestFixtures(client: OkHttpClient, endpoint: String, key: String): JSONArray {
+    val request = Request.Builder().url(endpoint)
+        .header("x-apisports-key", key.trim())
+        .header("Accept", "application/json")
+        .build()
+    return client.newCall(request).execute().use { response ->
+        val body = response.body?.string().orEmpty()
+        val root = try { JSONObject(body) } catch (_: Exception) {
+            throw IllegalStateException("Sağlayıcı geçerli JSON döndürmedi (HTTP ${response.code}).")
+        }
+        val apiErrors = root.optJSONObject("errors")
+        if (!response.isSuccessful) {
+            val detail = apiErrors?.toString()?.takeIf { it != "{}" }
+                ?: root.optString("message").takeIf { it.isNotBlank() }
+                ?: body.take(240).ifBlank { "Açıklama gönderilmedi." }
+            throw IllegalStateException("HTTP ${response.code}: $detail")
+        }
+        if (apiErrors != null && apiErrors.length() > 0) {
+            throw IllegalStateException("API hatası: $apiErrors")
+        }
+        root.optJSONArray("response")
+            ?: throw IllegalStateException("API yanıtında maç listesi bulunamadı.")
+    }
+}
+
+private fun parseMatches(array: JSONArray, live: Boolean): List<MatchItem> = buildList {
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        val fixture = item.optJSONObject("fixture") ?: continue
+        val teams = item.optJSONObject("teams") ?: continue
+        val home = teams.optJSONObject("home")?.optString("name").orEmpty()
+        val away = teams.optJSONObject("away")?.optString("name").orEmpty()
+        if (home.isBlank() || away.isBlank()) continue
+        val goals = item.optJSONObject("goals") ?: JSONObject()
+        val status = fixture.optJSONObject("status") ?: JSONObject()
+        val short = status.optString("short")
+        if (!live && short != "NS" && short != "TBD") continue
+        val elapsedValue = status.optString("elapsed").takeUnless { it == "null" || it.isBlank() }
+        val date = fixture.optString("date")
+        val kickoff = if (date.length >= 16)
+            "${date.substring(8, 10)}.${date.substring(5, 7)} ${date.substring(11, 16)}"
+        else short
+        add(MatchItem(
+            id = fixture.optLong("id", i.toLong()),
+            home = home,
+            away = away,
+            homeScore = goals.optString("home", "-").takeUnless { it == "null" } ?: "-",
+            awayScore = goals.optString("away", "-").takeUnless { it == "null" } ?: "-",
+            elapsed = if (live) elapsedValue?.let { "${it}′" } ?: short else kickoff,
+            league = item.optJSONObject("league")?.optString("name").orEmpty(),
+            status = short
+        ))
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,7 +120,7 @@ private fun MatchAIApp(context: Context) {
     var selectedTab by remember { mutableStateOf("YAKLAŞAN") }
     var refreshToken by remember { mutableIntStateOf(0) }
     var lastUpdated by remember { mutableStateOf("") }
-    val scope = rememberCoroutineScope()
+    var requestId by remember { mutableIntStateOf(0) }
 
     suspend fun loadFixtures(key: String, live: Boolean) {
         if (key.isBlank()) {
@@ -72,76 +128,52 @@ private fun MatchAIApp(context: Context) {
             error = "API anahtarı kayıtlı değil. Ayarlar bölümünden anahtarını ekle."
             return
         }
+        val myId = ++requestId
         loading = true
         error = ""
+        matches = emptyList()
         try {
+            var warning = ""
             val result = withContext(Dispatchers.IO) {
                 val client = OkHttpClient.Builder()
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(20, TimeUnit.SECONDS)
                     .callTimeout(25, TimeUnit.SECONDS)
                     .build()
-                val endpoint = if (live)
-                    "https://v3.football.api-sports.io/fixtures?live=all"
-                else
-                    "https://v3.football.api-sports.io/fixtures?from=" + java.time.LocalDate.now().toString() + "&to=" + java.time.LocalDate.now().plusDays(7).toString() + "&timezone=Europe%2FIstanbul"
-                val request = Request.Builder().url(endpoint)
-                    .header("x-apisports-key", key.trim())
-                    .header("Accept", "application/json")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-                    val root = try { JSONObject(body) } catch (_: Exception) {
-                        throw IllegalStateException("Sağlayıcı geçerli JSON döndürmedi (HTTP ${response.code}).")
-                    }
-                    val apiErrors = root.optJSONObject("errors")
-                    if (!response.isSuccessful) {
-                        val detail = apiErrors?.toString()?.takeIf { it != "{}" }
-                            ?: root.optString("message").takeIf { it.isNotBlank() }
-                            ?: body.take(240).ifBlank { "Açıklama gönderilmedi." }
-                        throw IllegalStateException("HTTP ${response.code}: $detail")
-                    }
-                    if (apiErrors != null && apiErrors.length() > 0) {
-                        throw IllegalStateException("API hatası: ${apiErrors}")
-                    }
-                    val responseArray = root.optJSONArray("response")
-                        ?: throw IllegalStateException("API yanıtında maç listesi bulunamadı.")
-                    buildList {
-                        for (i in 0 until responseArray.length()) {
-                            val item = responseArray.optJSONObject(i) ?: continue
-                            val fixture = item.optJSONObject("fixture") ?: continue
-                            val teams = item.optJSONObject("teams") ?: continue
-                            val home = teams.optJSONObject("home")?.optString("name").orEmpty()
-                            val away = teams.optJSONObject("away")?.optString("name").orEmpty()
-                            if (home.isBlank() || away.isBlank()) continue
-                            val goals = item.optJSONObject("goals") ?: JSONObject()
-                            val status = fixture.optJSONObject("status") ?: JSONObject()
-                            val elapsedValue = status.optString("elapsed").takeUnless { it == "null" || it.isBlank() }
-                            add(MatchItem(
-                                id = fixture.optLong("id", i.toLong()),
-                                home = home,
-                                away = away,
-                                homeScore = goals.optString("home", "-").takeUnless { it == "null" } ?: "-",
-                                awayScore = goals.optString("away", "-").takeUnless { it == "null" } ?: "-",
-                                elapsed = elapsedValue?.let { "${it}′" } ?: status.optString("short", ""),
-                                league = item.optJSONObject("league")?.optString("name").orEmpty(),
-                                status = status.optString("short")
-                            ))
+                val base = "https://v3.football.api-sports.io/fixtures"
+                if (live) {
+                    parseMatches(requestFixtures(client, "$base?live=all", key), true)
+                } else {
+                    val zone = java.time.ZoneId.of("Europe/Istanbul")
+                    val today = java.time.LocalDate.now(zone)
+                    val list = mutableListOf<MatchItem>()
+                    for (day in 0L..1L) {
+                        val url = "$base?date=${today.plusDays(day)}&timezone=Europe%2FIstanbul"
+                        try {
+                            list += parseMatches(requestFixtures(client, url, key), false)
+                        } catch (e: Exception) {
+                            if (day == 0L) throw e
+                            warning = "Yarının maçları alınamadı: ${e.message}"
                         }
                     }
+                    list.distinctBy { it.id }
                 }
             }
             matches = result
             lastUpdated = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-            error = if (result.isEmpty()) {
-                if (live) "API bağlantısı başarılı; şu anda canlı maç bulunmuyor. Yaklaşan sekmesine geç."
-                else "API bağlantısı başarılı ancak sağlayıcı yaklaşan maç döndürmedi."
-            } else ""
+            error = when {
+                warning.isNotBlank() -> warning
+                result.isNotEmpty() -> ""
+                live -> "API bağlantısı başarılı; şu anda canlı maç bulunmuyor. Yaklaşan sekmesine geç."
+                else -> "API bağlantısı başarılı; bugün ve yarın için başlamamış maç bulunamadı."
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             matches = emptyList()
             error = e.message ?: "Bağlantı kurulamadı. İnternetini ve API anahtarını kontrol et."
         } finally {
-            loading = false
+            if (myId == requestId) loading = false
         }
     }
 
